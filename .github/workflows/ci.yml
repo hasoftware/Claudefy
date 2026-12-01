@@ -24,6 +24,31 @@ jobs:
       - run: node test/cli.test.js
       - run: node --check bin/cli.js
 
+  # The status line itself, on the OS it ships for: classic must match 1.5.2
+  # byte for byte, every style must fit every width, and the bash installers'
+  # style step must behave. macos-latest is the only place the macOS script
+  # meets real BSD date/stat and /bin/bash 3.2.
+  statusline:
+    name: statusline (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # classic-diff compares against the v1.5.2 tag
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node test/statusline/classic-diff.mjs
+      - run: node test/statusline/styles-check.mjs
+      - if: runner.os == 'Linux'
+        run: bash test/statusline/installer-bash.sh Linux
+      - if: runner.os == 'macOS'
+        run: bash test/statusline/installer-bash.sh MACOS
+
   lint:
     runs-on: ubuntu-latest
     steps:

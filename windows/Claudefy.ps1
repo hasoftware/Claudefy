@@ -9,7 +9,9 @@
       1. Install Claudefy (statusLine + hooks + font + MCP + allowlist)
       2. Reset to Default (revert all kit changes)
       3. Theme for Claude Code (pick from 10 curated terminal themes)
-      4. About
+      4. Statusline style (classic, quiet, gauges, editor, capsules)
+      5. About
+      6. Stats Dashboard
 
 .NOTES
     Author     : Hoang Anh Dev
@@ -25,7 +27,7 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $OutputEncoding           = [System.Text.UTF8Encoding]::new($false)
 
-$VERSION    = '1.5.2'
+$VERSION    = '1.6.0'
 $AUTHOR     = 'Hoang Anh Dev'
 $ADMIN      = 'HASOFTWARE'
 $TELEGRAM   = 'https://t.me/hasoftware'
@@ -114,7 +116,7 @@ function Invoke-Reset {
     Write-Host "  This will:"
     Write-Host "    - Remove kit's statusLine, SessionStart and Stop hooks from settings.json"
     Write-Host "    - Remove kit-added permission allowlist entries"
-    Write-Host "    - Delete statusline-command.ps1, notify-stop.ps1, set-title.ps1"
+    Write-Host "    - Delete statusline-command.ps1, notify-stop.ps1, set-title.ps1, claudefy.json"
     Write-Host "    - Revert Windows Terminal font + colorScheme to system default"
     Write-Host ""
     Write-Host "  It WILL NOT:" -ForegroundColor DarkGray
@@ -213,7 +215,7 @@ function Invoke-Reset {
     }
 
     # --- 2. Delete kit ps1 files ------------------------------------------
-    foreach ($n in @('statusline-command.ps1','notify-stop.ps1','set-title.ps1')) {
+    foreach ($n in @('statusline-command.ps1','notify-stop.ps1','set-title.ps1','claudefy.json')) {
         $p = Join-Path $claudeDir $n
         if (Test-Path $p) {
             Remove-Item $p -Force
@@ -463,8 +465,30 @@ function Invoke-ThemePicker {
 # ============================================================================
 # 4. About
 # ============================================================================
+# ============================================================================
+# 4. Statusline style
+# ============================================================================
+function Invoke-StylePicker {
+    Write-Section "4. Statusline style"
+    $sl = Join-Path $claudeDir 'statusline-command.ps1'
+    if (-not (Test-Path $sl)) {
+        Write-Host "  [X] No status line installed yet. Run [1] Install Claudefy first." -ForegroundColor Red
+        Pause-Continue
+        return
+    }
+    # A 1.5.x status line has no -Pick; it would sit waiting for JSON on stdin.
+    if (-not (Select-String -Path $sl -Pattern '\[switch\]\$Pick' -Quiet)) {
+        Write-Host "  [!] Your installed status line predates styles." -ForegroundColor Yellow
+        Write-Host "      Run [1] Install Claudefy to update it, then come back here." -ForegroundColor Yellow
+        Pause-Continue
+        return
+    }
+    & $sl -Pick
+    Pause-Continue
+}
+
 function Show-About {
-    Write-Section "4. About"
+    Write-Section "5. About"
     Write-Host ""
     Write-Host "  Claudefy " -NoNewline -ForegroundColor Yellow
     Write-Host "v$VERSION" -ForegroundColor Cyan
@@ -478,7 +502,8 @@ function Show-About {
     Write-Host "  Components installed by this kit:" -ForegroundColor Cyan
     Write-Host ""
     $items = @(
-        @{ name = 'statusline-command.ps1'; desc = 'Powerline 2-3 line statusLine (Line 3 needs DevRadar)'; path = (Join-Path $claudeDir 'statusline-command.ps1') }
+        @{ name = 'statusline-command.ps1'; desc = 'Status line, 5 styles (DevRadar adds project LOC)'; path = (Join-Path $claudeDir 'statusline-command.ps1') }
+        @{ name = 'claudefy.json';          desc = 'Your Claudefy choices (status line style)'; path = (Join-Path $claudeDir 'claudefy.json') }
         @{ name = 'notify-stop.ps1';        desc = 'Stop hook (notification + quota alerts)'; path = (Join-Path $claudeDir 'notify-stop.ps1') }
         @{ name = 'set-title.ps1';          desc = 'SessionStart hook (dynamic tab title)'; path = (Join-Path $claudeDir 'set-title.ps1') }
         @{ name = 'settings.json';          desc = 'Claude Code config'; path = (Join-Path $claudeDir 'settings.json') }
@@ -516,7 +541,7 @@ function Show-About {
 # 5. Stats Dashboard
 # ============================================================================
 function Invoke-Stats {
-    Write-Section "5. Stats Dashboard"
+    Write-Section "6. Stats Dashboard"
     $statsFile = Join-Path $env:USERPROFILE '.claude\claudefy-stats.jsonl'
     if (-not (Test-Path $statsFile)) {
         Write-Host ""
@@ -709,8 +734,9 @@ function Show-MainMenu {
         Write-Host "    [1] " -NoNewline -ForegroundColor Cyan; Write-Host "Install Claudefy"
         Write-Host "    [2] " -NoNewline -ForegroundColor Cyan; Write-Host "Reset to Default"
         Write-Host "    [3] " -NoNewline -ForegroundColor Cyan; Write-Host "Theme for Claude Code"
-        Write-Host "    [4] " -NoNewline -ForegroundColor Cyan; Write-Host "About"
-        Write-Host "    [5] " -NoNewline -ForegroundColor Cyan; Write-Host "Stats Dashboard"
+        Write-Host "    [4] " -NoNewline -ForegroundColor Cyan; Write-Host "Statusline style"
+        Write-Host "    [5] " -NoNewline -ForegroundColor Cyan; Write-Host "About"
+        Write-Host "    [6] " -NoNewline -ForegroundColor Cyan; Write-Host "Stats Dashboard"
         Write-Host ""
         Write-Host "    [Q] " -NoNewline -ForegroundColor DarkGray; Write-Host "Quit" -ForegroundColor DarkGray
         Write-Host ""
@@ -720,8 +746,9 @@ function Show-MainMenu {
             '^1$' { Invoke-Install }
             '^2$' { Invoke-Reset }
             '^3$' { Invoke-ThemePicker }
-            '^4$' { Show-About }
-            '^5$' { Invoke-Stats }
+            '^4$' { Invoke-StylePicker }
+            '^5$' { Show-About }
+            '^6$' { Invoke-Stats }
             '^[Qq]$' { Write-Host "`n  Goodbye!`n" -ForegroundColor Cyan; return }
             default { Write-Host "  Invalid choice." -ForegroundColor Red; Start-Sleep -Milliseconds 800 }
         }

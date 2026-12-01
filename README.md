@@ -81,13 +81,25 @@ When you open Claude Code in a Node.js project with git, you will see this benea
 
 Colors shift dynamically as thresholds are crossed: green below 50 percent, orange from 50 to 80 percent, red above 80 percent. You always know when to slow down.
 
+That is the **Classic** style. Four more draw the same information differently — pick one when you install, or switch any time:
+
+| Style | Looks like |
+|---|---|
+| `classic` | The powerline rows above, every widget on 3–4 lines |
+| `quiet` | No backgrounds at all; colour only appears when something needs you, in your terminal theme's own colours |
+| `gauges` | Context, 5h/7d quota and prompt cache as thin meters; a tick on the 5h meter shows how much of the window has passed |
+| `editor` | A vim/lualine-style bar, with a block per line that turns blue, yellow or red with the health of git and of the context window |
+| `capsules` | Rounded two-tone badges, grouped by colour |
+
+The newer styles fit themselves to your terminal width: the least important items drop out first, and anything in a warning state never does.
+
 ## Features
 
-**Powerline status bar (2 to 4 lines)**
-Runtime detection, git state, open PRs, CI status, quota usage, session cost, token totals, and a Hanoi clock. A third line appears when [DevRadar](https://github.com/hasoftware/DevRadar) is installed (`npm install -g @hasoftware/devradar`), showing total lines of code, detected framework, and code ratio.
+**A status bar in five styles**
+Runtime detection, git state, open PRs, CI status, quota usage, session cost, token totals, and a Hanoi clock — drawn as Classic powerline, Quiet, Gauges, Editor bar or Capsules (see above). With [DevRadar](https://github.com/hasoftware/DevRadar) installed (`npm install -g @hasoftware/devradar`) it also shows total lines of code, detected framework, and code ratio.
 
-**20 smart widgets (v1.5.2)**
-Safety and awareness built in: permission-mode badge (YOLO/Plan/AutoEdit), red alert when editing directly on main, battery, Docker containers, dev-server port probe, burn rate `$/h`, quota pace + reset countdown, auto-compact forecast (`~N turns→compact`), session velocity and phase (build vs explore), compact count, idle timer, uncommitted-pile warning, branch age vs main, merge-conflict radar, total output tokens today, a usage streak, and CPU/RAM usage. Everything expensive is cached and auto-skipped over SSH — CPU/RAM stays visible even then, since that's exactly when you want to see a remote box's load.
+**Smart widgets**
+Safety and awareness built in: permission-mode badge (YOLO/Plan/AutoEdit), red alert when editing directly on main, battery, Docker containers, dev-server port probe, burn rate `$/h`, quota pace + reset countdown, prompt-cache countdown (how long until the cache goes cold), auto-compact forecast (`~N turns→compact`), session velocity and phase (build vs explore), compact count, idle timer, uncommitted-pile warning, branch age vs main, merge-conflict radar, total output tokens today, a usage streak, and CPU/RAM usage. Everything expensive is cached and auto-skipped over SSH — CPU/RAM stays visible even then, since that's exactly when you want to see a remote box's load.
 
 **Stop hook with notifications**
 Plays a chime and shows a native toast when Claude finishes responding. Upgrades to an urgent alert when your quota is nearly exhausted, so you never miss a long-running task.
@@ -125,7 +137,9 @@ npx @hasoftware/claudefy
 
 Works on Windows, Linux, and macOS. Detects your platform and runs the right installer automatically.
 
-Options: `--force`, `--skip-font`, `--skip-mcp`, `--skip-devradar`
+Options: `--force`, `--skip-font`, `--skip-mcp`, `--skip-devradar`, `--style <classic|quiet|gauges|editor|capsules>`
+
+A first install shows each style on a sample session and asks which you want. Re-running keeps your choice, and upgrading from 1.5 keeps Classic.
 
 **Manual install**
 
@@ -169,22 +183,28 @@ See `MACOS/README.md` for details.
 
 ## The Claudefy menu
 
-On Windows the menu offers four options: Install, Reset, Theme, About. On Linux and macOS the menu offers three: Install, Reset, About.
+On Windows the menu offers Install, Reset, Theme, Statusline style, About and Stats. On Linux and macOS it offers the same without Theme.
 
 | Option | Action |
 |---|---|
 | Install | Installs the full kit |
 | Reset | Removes the kit, keeping fonts and other unrelated `settings.json` fields |
 | Theme | Switches Windows Terminal color scheme (Windows only) |
+| Statusline style | Shows every status line style on a sample session and switches to the one you pick |
 | About | Shows version, installed files, and author |
+| Stats | Usage dashboard across your sessions |
 
 ## Repository structure
 
 ```
 Claudefy/
   windows/        For Windows 10 and 11, written in PowerShell
+    lib/            the status line
   Linux/          For any Linux distribution, written in bash
+    lib/            the status line, its renderer, and the hooks
   MACOS/          For macOS, written in bash with Homebrew and osascript
+    lib/            same as Linux; statusline-render.sh is shared verbatim
+  test/           CLI tests, and status line tests run in CI on all three OSes
 ```
 
 All three share the same core feature set. Platform-specific differences are limited to font installation, notification delivery, and the Theme menu (Windows only, since color schemes work differently across Linux and macOS terminals).
@@ -205,9 +225,19 @@ Open `notify-stop.ps1` (Windows) or `notify-stop.sh` (Linux, macOS) and adjust t
 | `T_CONTEXT` | Context window warning threshold |
 | `T_COST_USD` | Session cost warning threshold |
 
+**Status line style**
+
+The style is stored in `claudefy.json` next to the other files:
+
+```json
+{ "style": "editor" }
+```
+
+Change it from the menu, edit the file, or override it for one shell with the `CLAUDEFY_STYLE` environment variable. Claude Code shows the change on its next refresh. To preview the styles without touching anything, run the status line directly: `pwsh -File statusline-command.ps1 -Preview all` (Windows) or `bash statusline-command.sh --preview all` (Linux, macOS).
+
 **Time zone**
 
-Open `statusline-command.*` and change the value `7` in both occurrences of `AddHours(7)` (Windows) or `25200` (which equals `7 * 3600` seconds, on Linux and macOS) to your local UTC offset.
+Open `statusline-command.*` and change the 7-hour offset to your local UTC offset: every `AddHours(7)` on Windows; on Linux and macOS, the `+7 hours` (Linux) or `-v+7H` (macOS) in `hanoi_now` and the `25200` (7 × 3600 seconds) in `to_hanoi`.
 
 ## FAQ
 

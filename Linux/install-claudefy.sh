@@ -9,6 +9,7 @@
 #
 # Usage:
 #   ./install-claudefy.sh [--force] [--skip-font] [--skip-mcp] [--skip-devradar]
+#                         [--style classic|quiet|gauges|editor|capsules]
 #
 set -e
 export LANG=en_US.UTF-8
@@ -20,17 +21,27 @@ FORCE=0
 SKIP_FONT=0
 SKIP_MCP=0
 SKIP_DEVRADAR=0
-for arg in "$@"; do
-  case "$arg" in
+STYLE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
     --force)         FORCE=1 ;;
     --skip-font)     SKIP_FONT=1 ;;
     --skip-mcp)      SKIP_MCP=1 ;;
     --skip-devradar) SKIP_DEVRADAR=1 ;;
+    --style)         STYLE=$2; shift ;;
+    --style=*)       STYLE=${1#--style=} ;;
     -h|--help)
-      sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
       exit 0 ;;
   esac
+  shift
 done
+if [ -n "$STYLE" ]; then
+  case " classic quiet gauges editor capsules " in
+    *" $STYLE "*) ;;
+    *) echo "  Unknown style \"$STYLE\". Choose one of: classic quiet gauges editor capsules"; exit 1 ;;
+  esac
+fi
 
 # ---------------------------------------------------------------------------
 # UI helpers
@@ -43,7 +54,7 @@ C_GRAY=$'\033[90m'
 C_WHITE=$'\033[97m'
 C_RESET=$'\033[0m'
 
-TOTAL_STEPS=6
+TOTAL_STEPS=7
 START_TIME=$(date +%s)
 SPIN_PID=""
 
@@ -162,7 +173,10 @@ fi
 # 3. Copy helper scripts
 # ---------------------------------------------------------------------------
 start_spin "Writing helper scripts..."
-for name in statusline-command.sh notify-stop.sh set-title.sh; do
+# Remembered for step 7: a status line already here means this is an upgrade.
+HAD_STATUSLINE=0
+[ -f "$CLAUDE_DIR/statusline-command.sh" ] && HAD_STATUSLINE=1
+for name in statusline-command.sh statusline-render.sh notify-stop.sh set-title.sh; do
   src="$LIB_DIR/$name"
   dst="$CLAUDE_DIR/$name"
   [ ! -f "$src" ] && { stop_spin "Missing $src" 0; exit 1; }
@@ -170,7 +184,7 @@ for name in statusline-command.sh notify-stop.sh set-title.sh; do
   cp -f "$src" "$dst"
   chmod +x "$dst"
 done
-stop_spin "Helper scripts — 3 files written"
+stop_spin "Helper scripts — 4 files written"
 
 # ---------------------------------------------------------------------------
 # 4. Merge Claude Code settings.json
@@ -276,6 +290,40 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# 7. Statusline style
+# ---------------------------------------------------------------------------
+# A re-run keeps the style you picked; an upgrade from 1.5.x (a status line
+# already installed, no claudefy.json yet) keeps the Classic look you had. Only
+# a first install asks, and the previews are drawn by the status line itself.
+CFG="$CLAUDE_DIR/claudefy.json"
+cur_style=""
+[ -f "$CFG" ] && cur_style=$(jq -r '.style // empty' "$CFG" 2>/dev/null || true)
+set_style=""; why=""
+if [ -n "$STYLE" ]; then
+  set_style=$STYLE; why="set by --style"
+elif [ -n "$cur_style" ] && case " classic quiet gauges editor capsules " in *" $cur_style "*) true ;; *) false ;; esac; then
+  set_style=$cur_style; why="kept"
+elif [ "$HAD_STATUSLINE" = "1" ]; then
+  set_style=classic; why="upgrade keeps your current look"
+elif [ "$FORCE" = "1" ]; then
+  set_style=classic; why="default"
+fi
+if [ -n "$set_style" ]; then
+  if [ -f "$CFG" ] && jq -e . "$CFG" >/dev/null 2>&1; then
+    jq --arg s "$set_style" '.style = $s' "$CFG" > "$CFG.tmp" && mv "$CFG.tmp" "$CFG"
+  else
+    printf '{\n  "style": "%s"\n}\n' "$set_style" > "$CFG"
+  fi
+  start_spin "Statusline style..."; stop_spin "Statusline style — $set_style ($why)"
+  case "$why" in
+    upgrade*) detail "New: 4 more styles to choose from — claudefy.sh menu > Statusline style" ;;
+  esac
+else
+  printf '\n  %s?%s Pick a look for the status line\n' "$C_CYAN" "$C_RESET"
+  bash "$CLAUDE_DIR/statusline-command.sh" --pick
+fi
+
+# ---------------------------------------------------------------------------
 # Done
 # ---------------------------------------------------------------------------
 ELAPSED=$(( $(date +%s) - START_TIME ))
@@ -286,6 +334,7 @@ printf '  %s✅ All %d steps completed%s in %ds\n' "$C_GREEN" "$TOTAL_STEPS" "$C
 echo ""
 printf '  %s→%s Close & reopen terminal, then run %sclaude%s\n' "$C_CYAN" "$C_RESET" "$C_CYAN" "$C_RESET"
 echo ""
+printf '     %sChange the status line style any time: claudefy.sh menu > Statusline style%s\n' "$C_GRAY" "$C_RESET"
 printf '     %sBackups saved with .backup-<timestamp> suffix%s\n' "$C_GRAY" "$C_RESET"
 printf '     %sTelegram: t.me/hasoftware  |  github.com/hasoftware/Claudefy%s\n' "$C_GRAY" "$C_RESET"
 echo ""

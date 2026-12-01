@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 # Claudefy statusLine - macOS/bash port
-# Outputs a 2-line Powerline statusLine. Reads JSON from stdin via jq.
+# Reads Claude Code's JSON from stdin (via jq), gathers everything into M_*
+# variables, and draws them with statusline-render.sh in the style set by
+# "style" in ~/.claude/claudefy.json (or CLAUDEFY_STYLE):
+#   classic | quiet | gauges | editor | capsules
+# DevRadar (npm install -g @hasoftware/devradar) adds project LOC.
+#
+#   --preview STYLE|all [--scenario calm|busy|critical] [--cols N]
+#                          draw sample data instead of reading stdin
+#   --pick                 show every style on a sample session, ask, save it
 #
 # Author     : Hoang Anh Dev
 # Admin      : HASOFTWARE
@@ -9,46 +17,17 @@
 
 set +e
 export LANG=en_US.UTF-8
-input=$(cat)
-[ -z "$input" ] && exit 0
-command -v jq >/dev/null 2>&1 || exit 0
 
-# Optional debug: uncomment to capture input JSON for inspection
-# echo "$input" > /tmp/claude-statusline-input.json
-
-# ---------------------------------------------------------------------------
-# Extract fields
-# ---------------------------------------------------------------------------
-# Single jq pass — one subprocess instead of ~16. Each render used to spawn
-# jq per field; over SSH that latency was the main source of flicker.
-eval "$(echo "$input" | jq -r '
-  def s(f): (f // "") | tostring;
-  @sh "cwd=\(s(.workspace.current_dir // .cwd))",
-  @sh "model=\(s(.model.display_name))",
-  @sh "model_id=\(s(.model.id))",
-  @sh "ctx=\(s(.context_window.remaining_percentage))",
-  @sh "fh=\(s(.rate_limits.five_hour.used_percentage))",
-  @sh "fh_reset=\(s(.rate_limits.five_hour.resets_at))",
-  @sh "sd=\(s(.rate_limits.seven_day.used_percentage))",
-  @sh "sd_reset=\(s(.rate_limits.seven_day.resets_at))",
-  @sh "op=\(s(.rate_limits.seven_day_opus.used_percentage))",
-  @sh "cost=\(s(.cost.total_cost_usd))",
-  @sh "added=\(s(.cost.total_lines_added // 0))",
-  @sh "removed=\(s(.cost.total_lines_removed // 0))",
-  @sh "dur_ms=\(s(.cost.total_duration_ms // 0))",
-  @sh "in_tok=\(s(.context_window.total_input_tokens // 0))",
-  @sh "out_tok=\(s(.context_window.total_output_tokens // 0))",
-  @sh "session_id=\(s(.session_id))",
-  @sh "perm=\(s(.permission_mode // .permissionMode))",
-  @sh "tp=\(s(.transcript_path))"
-' 2>/dev/null)"
-
-[ -z "$model" ] && model='Claude'
-dir=$(basename "$cwd" 2>/dev/null)
-[ -z "$dir" ] && dir='?'
-# integer floors (former geti behavior)
-added=${added%.*}; removed=${removed%.*}; dur_ms=${dur_ms%.*}
-in_tok=${in_tok%.*}; out_tok=${out_tok%.*}
+MODE=""; P_STYLE=""; P_SCEN=busy; P_COLS=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --preview)  MODE=preview; P_STYLE=$2; shift ;;
+    --scenario) P_SCEN=$2; shift ;;
+    --cols)     P_COLS=$2; shift ;;
+    --pick)     MODE=pick ;;
+  esac
+  shift
+done
 
 # ---------------------------------------------------------------------------
 # ANSI + Nerd Font icons (UTF-8 byte sequences)
@@ -60,7 +39,6 @@ NF_CHIP=$'\xef\x8b\x9b'     # U+F2DB
 NF_BRAIN=$'\xef\x81\xae'    # U+F06E
 NF_TIMER=$'\xef\x89\x92'    # U+F252
 NF_CAL=$'\xef\x81\xb3'      # U+F073
-NF_STAR=$'\xef\x80\x85'     # U+F005
 NF_HASH=$'\xef\x8a\x92'     # U+F292
 NF_USD=$'\xef\x85\x95'      # U+F155
 NF_PEN=$'\xef\x81\x80'      # U+F040
@@ -85,8 +63,8 @@ DOT_OPEN=$'\xe2\x97\x8b'    # U+25CB
 ARROW_UP=$'\xe2\x86\x91'    # U+2191
 ARROW_DN=$'\xe2\x86\x93'    # U+2193
 ARROW_RT=$'\xe2\x86\x92'    # U+2192
-ICON_UP=$'\xe2\xac\x86'     # U+2B06 ⬆
-ICON_WARN=$'\xe2\x9a\xa0'   # U+26A0 ⚠
+ICON_UP=$'\xe2\xac\x86'     # U+2B06
+ICON_WARN=$'\xe2\x9a\xa0'   # U+26A0
 ICON_TURNS=$'\xef\x81\xb5'  # U+F075 comment bubble
 NF_BATT=$'\xef\x89\x80'     # U+F240 battery
 NF_DOCKER=$'\xef\x8c\x88'   # U+F308 docker whale
@@ -101,8 +79,10 @@ ICON_RECYCLE=$'\xe2\x99\xbb'   # U+267B recycle (compact count)
 ICON_HOURGLASS=$'\xe2\x8c\x9b' # U+231B hourglass
 ICON_SIGMA=$'\xce\xa3'         # U+03A3 sigma
 
+CLAUDEFY_VER='1.6.0'
+
 # ---------------------------------------------------------------------------
-# Color helpers
+# Helpers
 # ---------------------------------------------------------------------------
 bg_used() {  # $1 = pct, $2 = good color (default 22)
   local p=${1%.*}; local good=${2:-22}
@@ -125,6 +105,7 @@ to_hanoi() {
   # BSD date (macOS)
   date -u -r "$hanoi" +'%H:%M' 2>/dev/null
 }
+hanoi_now() { date -u -v+7H +'%H:%M' 2>/dev/null; }
 
 # Human-readable token count: 1500 -> 1.5k, 1500000 -> 1.5M
 human_tokens() {
@@ -168,30 +149,94 @@ rel_age() {
 }
 
 # ---------------------------------------------------------------------------
-# Segment collector
+# Rendering lives next door, shared verbatim with macOS
 # ---------------------------------------------------------------------------
-SEGS_BG=()
-SEGS_FG=()
-SEGS_TEXT=()
-add_seg() { SEGS_BG+=("$1"); SEGS_FG+=("$2"); SEGS_TEXT+=("$3"); }
+SL_DIR=${BASH_SOURCE[0]%/*}
+[ "$SL_DIR" = "${BASH_SOURCE[0]}" ] && SL_DIR=.
+if [ ! -f "$SL_DIR/statusline-render.sh" ]; then
+  printf 'Claudefy: statusline-render.sh is missing next to this script. Re-run the installer.'
+  exit 0
+fi
+. "$SL_DIR/statusline-render.sh"
 
-render_line() {
-  # $1/$2/$3 = NAMES of bg/fg/text arrays. No namerefs (local -n needs
-  # bash 4.3+; macOS ships bash 3.2) — indirect access via eval instead.
-  local n i bg fg text out="" prev=""
-  eval "n=\${#${1}[@]}"
-  [ "$n" -eq 0 ] && { echo ""; return; }
-  for ((i=0; i<n; i++)); do
-    eval "bg=\${${1}[i]}; fg=\${${2}[i]}; text=\${${3}[i]}"
-    if [ -n "$prev" ]; then
-      out+="${ESC}[38;5;${prev};48;5;${bg}m${NF_ARROW}"
-    fi
-    out+="${ESC}[48;5;${bg};38;5;${fg}m${text}"
-    prev=$bg
+# Preview / pick: sample data, no stdin.
+if [ -n "$MODE" ]; then
+  COLS=${P_COLS:-$COLUMNS}
+  [ "$COLS" -gt 0 ] 2>/dev/null || COLS=$(tput cols 2>/dev/null)
+  [ "$COLS" -gt 0 ] 2>/dev/null || COLS=120
+  NOW_HM=$(hanoi_now)
+  if [ "$MODE" = pick ]; then pick_style; exit 0; fi
+  list=$P_STYLE; [ "$list" = all ] && list=$CLAUDEFY_STYLES
+  for st in $list; do
+    case " $CLAUDEFY_STYLES " in *" $st "*) ;; *) continue ;; esac
+    [ "$P_STYLE" = all ] && printf '%s%s%s\n' "${ESC}[90m" "$st" "${ESC}[0m"
+    sample_model "$P_SCEN"
+    render_style "$st"
+    printf '%s\n' "$OUT"
+    [ "$P_STYLE" = all ] && echo
   done
-  out+="${ESC}[0m${ESC}[38;5;${prev}m${NF_ARROW}${ESC}[0m"
-  printf '%s' "$out"
-}
+  exit 0
+fi
+
+input=$(cat)
+[ -z "$input" ] && exit 0
+command -v jq >/dev/null 2>&1 || exit 0
+
+# Optional debug: uncomment to capture input JSON for inspection
+# echo "$input" > /tmp/claude-statusline-input.json
+
+# ---------------------------------------------------------------------------
+# Extract fields
+# ---------------------------------------------------------------------------
+# Single jq pass — one subprocess instead of ~16. Each render used to spawn
+# jq per field; over SSH that latency was the main source of flicker.
+eval "$(echo "$input" | jq -r '
+  def s(f): (f // "") | tostring;
+  @sh "cwd=\(s(.workspace.current_dir // .cwd))",
+  @sh "model=\(s(.model.display_name))",
+  @sh "model_id=\(s(.model.id))",
+  @sh "effort=\(s(.effort.level))",
+  @sh "worktree=\(s(.workspace.git_worktree))",
+  @sh "ctx=\(s(.context_window.remaining_percentage))",
+  @sh "ctx_used=\(s(.context_window.used_percentage))",
+  @sh "fh=\(s(.rate_limits.five_hour.used_percentage))",
+  @sh "fh_reset=\(s(.rate_limits.five_hour.resets_at))",
+  @sh "sd=\(s(.rate_limits.seven_day.used_percentage))",
+  @sh "sd_reset=\(s(.rate_limits.seven_day.resets_at))",
+  @sh "sp_pct=\(s(.rate_limits.spend_limit.used_percentage))",
+  @sh "sp_usd=\(s(.rate_limits.spend_limit.used_usd))",
+  @sh "sp_limit=\(s(.rate_limits.spend_limit.limit_usd))",
+  @sh "pc_obs=\(s(.prompt_cache.caching_observed))",
+  @sh "pc_warm=\(s(.prompt_cache.warm))",
+  @sh "pc_ttl=\(s(.prompt_cache.ttl))",
+  @sh "pc_exp=\(s(.prompt_cache.expires_at))",
+  @sh "pc_recache=\(s(.prompt_cache.recache_tokens_if_cold))",
+  @sh "cost=\(s(.cost.total_cost_usd))",
+  @sh "added=\(s(.cost.total_lines_added // 0))",
+  @sh "removed=\(s(.cost.total_lines_removed // 0))",
+  @sh "dur_ms=\(s(.cost.total_duration_ms // 0))",
+  @sh "in_tok=\(s(.context_window.total_input_tokens // 0))",
+  @sh "out_tok=\(s(.context_window.total_output_tokens // 0))",
+  @sh "session_id=\(s(.session_id))",
+  @sh "perm=\(s(.permission_mode // .permissionMode))",
+  @sh "tp=\(s(.transcript_path))"
+' 2>/dev/null)"
+
+[ -z "$model" ] && model='Claude'
+dir=$(basename "$cwd" 2>/dev/null)
+[ -z "$dir" ] && dir='?'
+# integer floors (former geti behavior)
+added=${added%.*}; removed=${removed%.*}; dur_ms=${dur_ms%.*}
+in_tok=${in_tok%.*}; out_tok=${out_tok%.*}
+
+# Which style, and how wide. Claude Code passes the terminal width in COLUMNS.
+STYLE=$CLAUDEFY_STYLE
+if [ -z "$STYLE" ] && [ -f "$HOME/.claude/claudefy.json" ]; then
+  claudefy_config_style "$HOME/.claude/claudefy.json"; STYLE=$REPLY
+fi
+case " $CLAUDEFY_STYLES " in *" $STYLE "*) [ -n "$STYLE" ] || STYLE=classic ;; *) STYLE=classic ;; esac
+COLS=$COLUMNS
+[ "$COLS" -gt 0 ] 2>/dev/null || COLS=120
 
 # ---------------------------------------------------------------------------
 # Compact mode — auto-on over SSH (remote redraws are expensive -> flicker).
@@ -202,6 +247,16 @@ COMPACT=${CLAUDEFY_COMPACT:-auto}
 if [ "$COMPACT" = "auto" ]; then
   if [ -n "$SSH_CONNECTION" ] || [ -n "$SSH_TTY" ]; then COMPACT=1; else COMPACT=0; fi
 fi
+
+# The model. Everything below only fills these; statusline-render.sh draws.
+M_ver=$CLAUDEFY_VER; M_compact=$COMPACT; M_dir=$dir; M_model=$model; M_effort=$effort; M_worktree=$worktree
+M_branch=""; M_dirty=0; M_ahead=0; M_behind=0; M_stash=0; M_age=""; M_rt_txt=""; M_rt_icon=""; M_rt_name=""
+M_pr_num=""; M_pr_status=""; M_batt=""; M_docker=0; M_server=""; M_perm=""; M_clock=""; M_dur=""; M_update=""; M_env=0
+M_ctx_left=""; M_ctx=""; M_fh=""; M_fh_rem=""; M_fh_reset=""; M_sd=""; M_sd_label=7d; M_sonnet=0
+M_spend_pct=""; M_spend_usd=""; M_spend_limit=""; M_cache_warm=""; M_cache_left=""; M_cache_ttl=""; M_cache_recache=""
+M_cost=""; M_rate1=""; M_rate2=""; M_lines=0; M_add=0; M_rem=0; M_tok=0; M_turns=0; M_turns_h=""; M_compact_in=""
+M_phase=""; M_compacts=0; M_idle=""; M_pile=""; M_bage_days=""; M_bage_behind=""; M_conflict=0
+M_fw=""; M_loc=""; M_code_pct=""; M_today=0; M_streak=0; M_cpu=""; M_ram=""
 
 # ---------------------------------------------------------------------------
 # SYSTEM: CPU / RAM usage. TTL is deliberately *below* the statusLine
@@ -214,9 +269,6 @@ fi
 # is the whole point. No /proc on macOS, so this shells out to
 # top/vm_stat/sysctl instead — still bounded by the TTL.
 # ---------------------------------------------------------------------------
-SYS_BG=(); SYS_FG=(); SYS_TEXT=()
-add_sys() { SYS_BG+=("$1"); SYS_FG+=("$2"); SYS_TEXT+=("$3"); }
-
 sys_cf="/tmp/claudefy-sysstat.txt"
 sys_age=$(file_age "$sys_cf")
 if [ -z "$sys_age" ] || [ "$sys_age" -ge 8 ] 2>/dev/null; then
@@ -241,22 +293,16 @@ if [ -z "$sys_age" ] || [ "$sys_age" -ge 8 ] 2>/dev/null; then
 fi
 cpu_pct=""; ram_pct=""
 [ -f "$sys_cf" ] && read -r cpu_pct ram_pct < "$sys_cf" 2>/dev/null
-if [ -n "$cpu_pct" ]; then
-  sys_bg=$(bg_used "$cpu_pct" 22)
-  add_sys "$sys_bg" 15 " $NF_CPU CPU:${cpu_pct}% "
-fi
-if [ -n "$ram_pct" ]; then
-  sys_bg=$(bg_used "$ram_pct" 24)
-  add_sys "$sys_bg" 15 " $NF_RAM RAM:${ram_pct}% "
-fi
+M_cpu=$cpu_pct; M_ram=$ram_pct
 
 # ---------------------------------------------------------------------------
 # Render cache — when the values we display are unchanged, reuse the last
 # render verbatim (TTL 10s). Identical output lets the host UI diff to a
 # no-op instead of repainting, which keeps full mode smooth even over SSH.
+# Style and width are part of the key, so switching either shows at once.
 # ---------------------------------------------------------------------------
 tok_h=$(human_tokens $((in_tok + out_tok)))
-rc_key="$COMPACT|$cwd|$model|$perm|${ctx%.*}|${fh%.*}|${sd%.*}|${op%.*}|$cost|$added|$removed|$((dur_ms / 60000))|$tok_h|$cpu_pct|$ram_pct|$(date -u +%H:%M)"
+rc_key="$STYLE|$COLS|$COMPACT|$cwd|$model|$effort|$perm|${ctx%.*}|${fh%.*}|${sd%.*}|${sp_pct%.*}|$pc_warm|$pc_exp|$cost|$added|$removed|$((dur_ms / 60000))|$tok_h|$cpu_pct|$ram_pct|$(date -u +%H:%M)"
 rc_file="/tmp/claudefy-render-${session_id:-nosession}.txt"
 if [ -f "$rc_file" ]; then
   rc_age=$(file_age "$rc_file")
@@ -271,12 +317,6 @@ fi
 # ===========================================================================
 # LINE 1: Workspace context
 # ===========================================================================
-L1_BG=(); L1_FG=(); L1_TEXT=()
-add_l1() { L1_BG+=("$1"); L1_FG+=("$2"); L1_TEXT+=("$3"); }
-
-# Folder
-add_l1 24 15 " $NF_FOLDER $dir "
-
 # Git + stash/commit/PR.
 # A render used to spawn six git processes: symbolic-ref, rev-parse, status,
 # rev-list, stash list and log. `status --porcelain=v2 --branch` answers the
@@ -312,22 +352,7 @@ EOF
     fi
   fi
   if [ -n "$branch" ]; then
-    gtxt="$NF_GIT $branch"
-    if [ "$dirty" -gt 0 ] 2>/dev/null; then
-      gtxt+=" $DOT_FULL$dirty"
-    else
-      gtxt+=" $DOT_OPEN"
-    fi
-    [ "$ahead"  -gt 0 ] 2>/dev/null && gtxt+=" $ARROW_UP$ahead"
-    [ "$behind" -gt 0 ] 2>/dev/null && gtxt+=" $ARROW_DN$behind"
-    gbg=28
-    [ "$dirty"  -gt 0 ] 2>/dev/null && gbg=130
-    [ "$behind" -gt 0 ] 2>/dev/null && gbg=88
-    # Widget: editing directly on main/master -> red alert
-    case "$branch" in
-      main|master) [ "$dirty" -gt 0 ] 2>/dev/null && gbg=88 ;;
-    esac
-    add_l1 "$gbg" 15 " $gtxt "
+    M_branch=$branch; M_dirty=$dirty; M_ahead=$ahead; M_behind=$behind
 
     # Stash count and commit time only move when HEAD or the stash log moves.
     # Key on both and these two spawns vanish on every unchanged render. The
@@ -354,13 +379,9 @@ EOF
       [ -z "$commit_unix" ] && commit_unix=0
       echo "$gkey $stash_count $commit_unix" > "$gc_cf"
     fi
-
-    if [ "$stash_count" -gt 0 ] 2>/dev/null; then
-      add_l1 53 15 " $NF_STASH $stash_count "
-    fi
-
+    M_stash=$stash_count
     if [ "$commit_unix" -gt 0 ] 2>/dev/null; then
-      add_l1 240 15 " $NF_HISTORY $(rel_age $(( $(date -u +%s) - commit_unix ))) "
+      M_age=$(rel_age $(( $(date -u +%s) - commit_unix )))
     fi
   fi
 fi
@@ -412,7 +433,12 @@ if [ "$rt_done" != "1" ]; then
   [ -n "$runtime_name" ] && runtime_txt=" $runtime_icon $runtime_name "
   [ -n "$rt_cf" ] && printf '%s' "$runtime_txt" > "$rt_cf" 2>/dev/null
 fi
-[ -n "$runtime_txt" ] && add_l1 24 15 "$runtime_txt"
+if [ -n "$runtime_txt" ]; then
+  # the cache holds the classic segment text, " <icon> <name> "
+  M_rt_txt=$runtime_txt
+  rt_t=${runtime_txt# }; rt_t=${rt_t% }
+  M_rt_icon=${rt_t%% *}; M_rt_name=${rt_t#* }
+fi
 
 # PR + CI status (cached 60s)
 if [ "$COMPACT" != "1" ] && [ -n "$branch" ] && command -v gh >/dev/null 2>&1; then
@@ -442,21 +468,16 @@ if [ "$COMPACT" != "1" ] && [ -n "$branch" ] && command -v gh >/dev/null 2>&1; t
     jq -n --argjson p "${pr:-null}" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{timestamp:$t, pr:$p}' > "$cache_file"
   fi
   if [ -n "$pr" ] && [ "$pr" != "null" ]; then
-    pr_num=$(echo "$pr" | jq -r '.number')
+    M_pr_num=$(echo "$pr" | jq -r '.number')
     concl=$(echo "$pr" | jq -r '.statusCheckRollup // [] | map(.conclusion // empty) | join(",")')
-    status_icon=$'\xe2\x97\x8b'  # ○
-    pr_bg=240
+    M_pr_status=none
     if echo "$concl" | grep -qE 'FAILURE|CANCELLED|TIMED_OUT'; then
-      status_icon=$'\xe2\x9c\x97'  # ✗
-      pr_bg=88
+      M_pr_status=fail
     elif echo "$concl" | tr ',' '\n' | grep -qvE 'SUCCESS|NEUTRAL|SKIPPED|^$'; then
-      status_icon=$'\xe2\x8c\x9b'  # ⌛
-      pr_bg=130
+      M_pr_status=pending
     elif [ -n "$concl" ]; then
-      status_icon=$'\xe2\x9c\x93'  # ✓
-      pr_bg=22
+      M_pr_status=pass
     fi
-    add_l1 "$pr_bg" 15 " $NF_PR #$pr_num $status_icon "
   fi
 fi
 
@@ -467,10 +488,7 @@ if [ "$COMPACT" != "1" ]; then
     batt_pct=$(echo "$batt_out" | grep -oE '[0-9]+%' | head -1 | tr -d '%')
     batt_state=$(echo "$batt_out" | grep -oE 'discharging|charging|charged' | head -1)
     if [ -n "$batt_pct" ] && { [ "$batt_state" = "discharging" ] || [ "$batt_pct" -le 30 ] 2>/dev/null; }; then
-      bb=240
-      [ "$batt_pct" -le 50 ] 2>/dev/null && bb=130
-      [ "$batt_pct" -le 20 ] 2>/dev/null && bb=88
-      add_l1 "$bb" 15 " $NF_BATT $batt_pct% "
+      M_batt=$batt_pct
     fi
   fi
 fi
@@ -483,9 +501,7 @@ if [ "$COMPACT" != "1" ] && command -v docker >/dev/null 2>&1; then
     docker ps -q 2>/dev/null | wc -l | tr -d ' ' > "$dk_cf"
   fi
   dk_n=$(cat "$dk_cf" 2>/dev/null)
-  if [ "$dk_n" -gt 0 ] 2>/dev/null; then
-    add_l1 25 15 " $NF_DOCKER $dk_n "
-  fi
+  [ "$dk_n" -gt 0 ] 2>/dev/null && M_docker=$dk_n
 fi
 
 # Widget: dev server alive on a common port (probe via /dev/tcp, cached 30s).
@@ -501,39 +517,24 @@ if [ "$COMPACT" != "1" ]; then
     done
     echo "$srv_port" > "$sp_cf"
   fi
-  srv_port=$(cat "$sp_cf" 2>/dev/null)
-  [ -n "$srv_port" ] && add_l1 29 15 " $NF_GLOBE :$srv_port "
+  M_server=$(cat "$sp_cf" 2>/dev/null)
 fi
 
-# Widget: permission mode — safety cue, shown even in compact mode
-if [ -n "$perm" ]; then
-  case "$perm" in
-    bypassPermissions) add_l1 88 15 " $ICON_WARN YOLO " ;;
-    plan)              add_l1 61 15 " $NF_PEN Plan " ;;
-    acceptEdits)       add_l1 130 0  " $NF_PEN AutoEdit " ;;
-  esac
-fi
-
-# Model
-add_l1 208 0 " $NF_CHIP $model "
+# Widget: permission mode — safety cue, shown even in compact mode. Claude
+# Code stopped sending it to the status line (absent as of 2.1.333); the
+# transcript fallback further down fills it in when it's missing here.
+M_perm=$perm
 
 # Clock (Hanoi)
-now_hanoi=$(date -u -v+7H +'%H:%M' 2>/dev/null)
-time_str="$now_hanoi ICT"
+M_clock=$(hanoi_now)
 if [ "$dur_ms" -gt 0 ] 2>/dev/null; then
   total_min=$((dur_ms / 60000))
   h=$((total_min / 60))
   m=$((total_min % 60))
-  if [ "$h" -gt 0 ]; then
-    time_str="$time_str (${h}h${m}m)"
-  else
-    time_str="$time_str (${m}m)"
-  fi
+  if [ "$h" -gt 0 ]; then M_dur="${h}h${m}m"; else M_dur="${m}m"; fi
 fi
-add_l1 236 15 " $NF_CLOCK $time_str "
 
 # Claudefy update check (cached 24h)
-CLAUDEFY_VER='1.5.2'
 update_avail=""
 uc_file="/tmp/claudefy-update-check.json"
 latest_ver=""
@@ -567,10 +568,7 @@ ver_gt() {
   return 1
 }
 if [ -n "$latest_ver" ] && ver_gt "$latest_ver" "$CLAUDEFY_VER"; then
-  update_avail="$latest_ver"
-fi
-if [ -n "$update_avail" ]; then
-  add_l1 166 15 " $ICON_UP v$update_avail "
+  M_update="$latest_ver"
 fi
 
 # .env safety check (cached 5min)
@@ -598,95 +596,60 @@ if [ "$COMPACT" != "1" ] && [ -n "$cwd" ] && [ -d "$cwd" ]; then
     if $env_warning; then echo "1" > "$env_cf"; else echo "0" > "$env_cf"; fi
   fi
 fi
-if $env_warning; then
-  add_l1 88 15 " $ICON_WARN .env "
-fi
+$env_warning && M_env=1
 
 # ===========================================================================
 # LINE 2: Resource usage
 # ===========================================================================
-L2_BG=(); L2_FG=(); L2_TEXT=()
-add_l2() { L2_BG+=("$1"); L2_FG+=("$2"); L2_TEXT+=("$3"); }
-
 if [ -n "$ctx" ]; then
-  bg=$(bg_remain "$ctx" 29)
-  add_l2 "$bg" 15 " $NF_BRAIN Context: $(pct_fmt "$ctx")% "
+  M_ctx_left=$ctx
+  if [ -n "$ctx_used" ]; then M_ctx=$ctx_used; else M_ctx=$(( 100 - ${ctx%.*} )); fi
 fi
 if [ -n "$fh" ]; then
-  bg=$(bg_used "$fh" 22)
-  fh_int=${fh%.*}
-  txt=" $NF_TIMER 5h: $(pct_fmt "$fh")%"
-  if [ -n "$fh_reset" ]; then
-    now_s=$(date -u +%s)
-    rem_s=$((fh_reset - now_s))
-    if [ "$rem_s" -gt 0 ] 2>/dev/null && [ "$rem_s" -le 18000 ] 2>/dev/null; then
-      # Widget: quota pace — burning faster than the 5h window elapses
-      elapsed_pct=$(( (18000 - rem_s) * 100 / 18000 ))
-      if [ "$fh_int" -gt $((elapsed_pct + 15)) ] 2>/dev/null; then
-        [ "$bg" = "22" ] && bg=130
-        txt+="$ARROW_UP"
-      fi
-      # Widget: countdown to reset once quota is high
-      if [ "$fh_int" -ge 70 ] 2>/dev/null; then
-        txt+=" (-$((rem_s / 60))m)"
-      fi
-    fi
-  fi
-  reset_t=$(to_hanoi "$fh_reset")
-  [ -n "$reset_t" ] && txt+=" $ARROW_RT$reset_t"
-  txt+=" "
-  add_l2 "$bg" 15 "$txt"
+  M_fh=$fh
+  [ -n "$fh_reset" ] && M_fh_rem=$((fh_reset - $(date -u +%s)))
+  M_fh_reset=$(to_hanoi "$fh_reset")
 fi
-sd_label="7d"
 if [ -n "$sd_reset" ]; then
   now_unix=$(date -u +%s)
   rem_sec=$((sd_reset - now_unix))
   rem_days=$(( (rem_sec + 86399) / 86400 ))
   if [ "$rem_days" -ge 1 ] 2>/dev/null && [ "$rem_days" -le 7 ] 2>/dev/null; then
-    sd_label="${rem_days}d"
+    M_sd_label="${rem_days}d"
   fi
 fi
-if [ -n "$sd" ]; then
-  bg=$(bg_used "$sd" 28)
-  add_l2 "$bg" 15 " $NF_CAL $sd_label: $(pct_fmt "$sd")% "
+M_sd=$sd
+# Smart Model Hint — suggest switching to Sonnet when Opus quota is high.
+# (There is no separate rate_limits.seven_day_opus — the old widget that read
+# it never rendered — so the weekly window stands in for it on an Opus model.)
+if [ -n "$sd" ] && echo "$model_id" | grep -qi 'opus'; then
+  if [ "${sd%.*}" -ge 80 ] 2>/dev/null; then M_sonnet=2
+  elif [ "${sd%.*}" -ge 60 ] 2>/dev/null; then M_sonnet=1; fi
 fi
-if [ -n "$op" ]; then
-  bg=$(bg_used "$op" 65)
-  add_l2 "$bg" 15 " $NF_STAR Opus $sd_label: $(pct_fmt "$op")% "
-fi
-# Smart Model Hint — suggest switching to Sonnet when Opus quota is high
-op_hint=""
-if [ -n "$op" ]; then
-  op_hint=$op
-else
-  if echo "$model_id" | grep -qi 'opus'; then
-    [ -n "$sd" ] && op_hint=$sd
-  fi
-fi
-if [ -n "$op_hint" ]; then
-  op_hint_int=${op_hint%.*}
-  if [ "$op_hint_int" -ge 80 ] 2>/dev/null; then
-    add_l2 88 15 " ${ARROW_RT}Sonnet! "
-  elif [ "$op_hint_int" -ge 60 ] 2>/dev/null; then
-    add_l2 58 15 " ${ARROW_RT}Sonnet? "
+# Behind a Claude apps gateway with a spend limit (Claude Code 2.1.251+)
+M_spend_pct=$sp_pct; M_spend_usd=$sp_usd; M_spend_limit=$sp_limit
+# Prompt cache (Claude Code 2.1.251+): how long until the cached prefix goes
+# cold. Claude Code re-renders the status line itself when expires_at passes.
+if [ "$pc_obs" = "true" ]; then
+  M_cache_ttl=300; [ "$pc_ttl" = "1h" ] && M_cache_ttl=3600
+  M_cache_left=0; M_cache_warm=0; M_cache_recache=$pc_recache
+  if [ "$pc_warm" = "true" ] && [ -n "$pc_exp" ]; then
+    M_cache_left=$(( ${pc_exp%.*} - $(date -u +%s) ))
+    [ "$M_cache_left" -gt 0 ] 2>/dev/null && M_cache_warm=1 || M_cache_left=0
   fi
 fi
 if [ -n "$cost" ]; then
-  cost_txt=" $NF_USD \$$(printf '%.2f' "$cost")"
+  M_cost=$cost
   # Widget: burn rate $/h (needs >5 min of session for a stable number)
   if [ "$dur_ms" -gt 300000 ] 2>/dev/null && awk -v c="$cost" 'BEGIN{ exit !(c > 0) }' 2>/dev/null; then
-    rate=$(awk -v c="$cost" -v d="$dur_ms" 'BEGIN{ if (d > 0) printf "%.1f", c * 3600000 / d }')
-    [ -n "$rate" ] && cost_txt+=" (\$$rate/h)"
+    rates=$(awk -v c="$cost" -v d="$dur_ms" 'BEGIN{ if (d > 0) printf "%.1f %.2f", c * 3600000 / d, c * 3600000 / d }')
+    M_rate1=${rates% *}; M_rate2=${rates#* }
   fi
-  add_l2 94 15 "$cost_txt "
 fi
 if [ "$added" -gt 0 ] 2>/dev/null || [ "$removed" -gt 0 ] 2>/dev/null; then
-  add_l2 22 15 " $NF_PEN +$added -$removed "
+  M_lines=1; M_add=$added; M_rem=$removed
 fi
-total_tok=$((in_tok + out_tok))
-if [ "$total_tok" -gt 0 ] 2>/dev/null; then
-  add_l2 24 15 " $NF_HASH $(human_tokens $total_tok) "
-fi
+M_tok=$((in_tok + out_tok))
 
 # Turns (from transcript) + session widgets that need the transcript.
 # These scans read the whole file and were the bulk of a render. None of them
@@ -695,7 +658,9 @@ fi
 # fires — this collapses to a single stat(). COMPACT is part of the key because
 # it decides whether the extra scans run at all.
 if [ -n "$tp" ] && [ -f "$tp" ]; then
-  tp_key="$COMPACT-$(wc -c < "$tp" 2>/dev/null | tr -d ' ')-$(file_mtime "$tp")"
+  tp_size=$(wc -c < "$tp" 2>/dev/null | tr -d ' ')
+  tp_mt=$(file_mtime "$tp")
+  tp_key="$COMPACT-$tp_size-$tp_mt"
   tx_cf="/tmp/claudefy-tx-${session_id:-nosession}.txt"
   turns=0; build_n=0; explore_n=0; cpt=0; tx_hit=0
   if [ -f "$tx_cf" ]; then
@@ -718,13 +683,28 @@ if [ -n "$tp" ] && [ -f "$tp" ]; then
     echo "$tp_key $turns $build_n $explore_n $cpt" > "$tx_cf"
   fi
 
+  # Permission mode from the transcript, which records it on every prompt you
+  # send. It can lag a Shift+Tab until your next prompt; the last value seen is
+  # kept per session for when the tail holds none. Cache line: "<key> <mode>".
+  if [ -z "$M_perm" ]; then
+    pm_cf="/tmp/claudefy-perm-${session_id:-nosession}.txt"
+    pm_key="$tp_size-$tp_mt"; pm_old_key=""; pm_old=""
+    [ -f "$pm_cf" ] && read -r pm_old_key pm_old < "$pm_cf" 2>/dev/null
+    if [ -n "$pm_old_key" ] && [ "$pm_old_key" = "$pm_key" ]; then
+      M_perm=$pm_old
+    else
+      M_perm=$(tail -c 262144 "$tp" 2>/dev/null | grep -oE '"permissionMode":"[A-Za-z]+"' | tail -1 | cut -d'"' -f4)
+      [ -z "$M_perm" ] && M_perm=$pm_old
+      echo "$pm_key $M_perm" > "$pm_cf"
+    fi
+  fi
+
   if [ "$turns" -gt 0 ] 2>/dev/null; then
-    turns_txt=" $ICON_TURNS $turns turns"
+    M_turns=$turns
     # Widget: session velocity (turns/hour, needs >10 min)
     if [ "$dur_ms" -gt 600000 ] 2>/dev/null; then
-      turns_txt+=" ($(( turns * 3600000 / dur_ms ))/h)"
+      M_turns_h=$(( turns * 3600000 / dur_ms ))
     fi
-    add_l2 24 15 "$turns_txt "
 
     # Widget: auto-compact forecast — per-session context burn rate.
     # First render stores (turns, ctx); later renders extrapolate to ~10% left.
@@ -739,8 +719,7 @@ if [ -n "$tp" ] && [ -f "$tp" ]; then
         if [ "$fc_dt" -ge 3 ] 2>/dev/null && [ "$fc_dc" -gt 0 ] 2>/dev/null && [ "$ctx_int" -le 60 ] 2>/dev/null; then
           fc_left=$(( (ctx_int - 10) * fc_dt / fc_dc ))
           if [ "$fc_left" -ge 0 ] && [ "$fc_left" -le 30 ]; then
-            fb=130; [ "$fc_left" -le 5 ] && fb=88
-            add_l2 "$fb" 15 " $ICON_HOURGLASS ~${fc_left} turns${ARROW_RT}compact "
+            M_compact_in=$fc_left
           fi
         fi
       fi
@@ -750,20 +729,16 @@ if [ -n "$tp" ] && [ -f "$tp" ]; then
   if [ "$COMPACT" != "1" ]; then
     # Widget: session phase — exploring vs building, from recent tool calls
     if [ $((build_n + explore_n)) -ge 5 ] 2>/dev/null; then
-      if [ "$build_n" -ge "$explore_n" ] 2>/dev/null; then
-        add_l2 22 15 " $NF_PEN build "
-      else
-        add_l2 24 15 " $NF_SEARCH explore "
-      fi
+      if [ "$build_n" -ge "$explore_n" ] 2>/dev/null; then M_phase=build; else M_phase=explore; fi
     fi
 
     # Widget: compact count — how many times this session lost its memory
-    [ "$cpt" -gt 0 ] 2>/dev/null && add_l2 58 15 " $ICON_RECYCLE ${cpt}x "
+    M_compacts=$cpt
 
     # Widget: idle time since the transcript was last written
     tp_age=$(file_age "$tp")
     if [ -n "$tp_age" ] && [ "$tp_age" -ge 600 ] 2>/dev/null; then
-      add_l2 240 15 " $NF_MOON idle $((tp_age / 60))m "
+      M_idle=$((tp_age / 60))
     fi
   fi
 fi
@@ -771,49 +746,52 @@ fi
 # ===========================================================================
 # LINE 3: Project DNA (DevRadar — cached by git HEAD, TTL 10min)
 # ===========================================================================
-L3_BG=(); L3_FG=(); L3_TEXT=()
-add_l3() { L3_BG+=("$1"); L3_FG+=("$2"); L3_TEXT+=("$3"); }
-
 # --- Git health widgets: uncommitted pile, branch age, conflict radar ------
 if [ "$COMPACT" != "1" ] && [ -n "$branch" ]; then
   # Widget: big uncommitted pile — AI writes fast, commit before you drown
   if [ "$dirty" -gt 0 ] 2>/dev/null; then
     ucl=$( { git -C "$cwd" diff --numstat 2>/dev/null; git -C "$cwd" diff --cached --numstat 2>/dev/null; } \
           | awk '{s += $1 + $2} END {print s + 0}')
-    if [ "$ucl" -ge 300 ] 2>/dev/null; then
-      ub=130; [ "$ucl" -ge 800 ] 2>/dev/null && ub=88
-      add_l3 "$ub" 15 " $ICON_WARN $ucl uncommitted "
-    fi
+    [ "$ucl" -ge 300 ] 2>/dev/null && M_pile=$ucl
   fi
 
-  # Branch age vs main + conflict radar (cached 5 min per cwd|branch)
-  main_ref=""
+  # Branch age vs main + conflict radar (cached 5 min per cwd|branch).
+  # Which of main/master exists is cached with it: probing that cost one or
+  # two `git show-ref` spawns on every render of a feature branch.
+  # Cache line: "<age days> <behind> <conflict 0|1> <main|master|->"
   if [ "$branch" != "main" ] && [ "$branch" != "master" ]; then
-    if git -C "$cwd" show-ref --verify --quiet refs/heads/main 2>/dev/null; then main_ref=main
-    elif git -C "$cwd" show-ref --verify --quiet refs/heads/master 2>/dev/null; then main_ref=master; fi
-  fi
-  if [ -n "$main_ref" ]; then
     gh_ck=$(echo "${cwd}|${branch}" | tr '/\\:*?"<>|' '_')
     gh_cf="/tmp/claudefy-githealth-$gh_ck.txt"
+    b_age=""; b_behind=""; b_conf=""; b_ref=""
     gh_age=$(file_age "$gh_cf")
-    if [ -z "$gh_age" ] || [ "$gh_age" -ge 300 ] 2>/dev/null; then
+    if [ -n "$gh_age" ] && [ "$gh_age" -lt 300 ] 2>/dev/null; then
+      read -r b_age b_behind b_conf b_ref < "$gh_cf"
+    fi
+    if [ -z "$b_ref" ]; then   # stale, missing, or a 1.5.x line without the ref
+      main_ref=""
+      if git -C "$cwd" show-ref --verify --quiet refs/heads/main 2>/dev/null; then main_ref=main
+      elif git -C "$cwd" show-ref --verify --quiet refs/heads/master 2>/dev/null; then main_ref=master; fi
       b_age=0; b_behind=0; b_conf=0
-      base=$(git -C "$cwd" merge-base HEAD "$main_ref" 2>/dev/null)
-      if [ -n "$base" ]; then
-        base_ts=$(git -C "$cwd" show -s --format=%ct "$base" 2>/dev/null)
-        [ -n "$base_ts" ] && b_age=$(( ( $(date -u +%s) - base_ts ) / 86400 ))
-        b_behind=$(git -C "$cwd" rev-list --count "HEAD..$main_ref" 2>/dev/null)
-        # Conflict radar: merge-tree exits 1 iff the merge would conflict (git >= 2.38)
-        git -C "$cwd" merge-tree --write-tree HEAD "$main_ref" >/dev/null 2>&1
-        [ $? -eq 1 ] && b_conf=1
+      if [ -n "$main_ref" ]; then
+        base=$(git -C "$cwd" merge-base HEAD "$main_ref" 2>/dev/null)
+        if [ -n "$base" ]; then
+          base_ts=$(git -C "$cwd" show -s --format=%ct "$base" 2>/dev/null)
+          [ -n "$base_ts" ] && b_age=$(( ( $(date -u +%s) - base_ts ) / 86400 ))
+          b_behind=$(git -C "$cwd" rev-list --count "HEAD..$main_ref" 2>/dev/null)
+          # Conflict radar: merge-tree exits 1 iff the merge would conflict (git >= 2.38)
+          git -C "$cwd" merge-tree --write-tree HEAD "$main_ref" >/dev/null 2>&1
+          [ $? -eq 1 ] && b_conf=1
+        fi
       fi
-      echo "$b_age ${b_behind:-0} $b_conf" > "$gh_cf"
+      b_ref=${main_ref:--}
+      echo "$b_age ${b_behind:-0} $b_conf $b_ref" > "$gh_cf"
     fi
-    read b_age b_behind b_conf < "$gh_cf"
-    if [ "$b_age" -ge 3 ] 2>/dev/null || [ "$b_behind" -ge 10 ] 2>/dev/null; then
-      add_l3 64 15 " $NF_GIT ${b_age}d $ARROW_DN$b_behind "
+    if [ "$b_ref" != "-" ]; then
+      if [ "$b_age" -ge 3 ] 2>/dev/null || [ "$b_behind" -ge 10 ] 2>/dev/null; then
+        M_bage_days=$b_age; M_bage_behind=$b_behind
+      fi
+      [ "$b_conf" = "1" ] && M_conflict=1
     fi
-    [ "$b_conf" = "1" ] && add_l3 88 15 " $NF_BOMB merge conflicts "
   fi
 fi
 
@@ -853,26 +831,20 @@ if [ "$COMPACT" != "1" ] && [ -n "$cwd" ] && [ -d "$cwd" ] && command -v devrada
       fw_list=$(echo "$dr_data" | jq -r '.technologies.frameworks // [] | join("·")' 2>/dev/null)
       # No framework detected -> fall back to the dominant language
       [ -z "$fw_list" ] && fw_list=$(echo "$dr_data" | jq -r '.byLanguage[0].language // empty' 2>/dev/null)
-      [ -n "$fw_list" ] && add_l3 60 15 " $NF_CUBE $fw_list "
-
-      loc_str=$(human_tokens "$code_lines")
-      add_l3 23 15 " $NF_CODE $loc_str Lines "
+      M_fw=$fw_list
+      M_loc=$code_lines
 
       total_lines=$(echo "$dr_data" | jq -r '.summary.totalLines // 0' 2>/dev/null)
       if [ "$total_lines" -gt 0 ] 2>/dev/null; then
-        ratio=$(awk -v c="$code_lines" -v t="$total_lines" 'BEGIN{ printf "%.0f", (c/t)*100 }')
-        add_l3 25 15 " $NF_PIE $ratio% code "
+        M_code_pct=$(awk -v c="$code_lines" -v t="$total_lines" 'BEGIN{ printf "%.0f", (c/t)*100 }')
       fi
     fi
   fi
 fi
 
 # ===========================================================================
-# LINE 4: Branding
+# LINE 4: daily widgets
 # ===========================================================================
-L4_BG=(); L4_FG=(); L4_TEXT=()
-add_l4() { L4_BG+=("$1"); L4_FG+=("$2"); L4_TEXT+=("$3"); }
-
 # Widget: total output tokens across ALL sessions today (cached 5 min).
 # (Transcripts no longer carry per-message cost, so tokens are the honest sum.)
 if [ "$COMPACT" != "1" ] && [ -d "$HOME/.claude/projects" ]; then
@@ -883,10 +855,7 @@ if [ "$COMPACT" != "1" ] && [ -d "$HOME/.claude/projects" ]; then
       | xargs -0 grep -h -o '"output_tokens":[0-9]*' 2>/dev/null \
       | awk -F: '{s += $2} END {print s + 0}' > "$ct_cf"
   fi
-  ct_sum=$(cat "$ct_cf" 2>/dev/null)
-  if [ "$ct_sum" -gt 0 ] 2>/dev/null; then
-    add_l4 94 15 " $ICON_SIGMA $(human_tokens "$ct_sum") out today "
-  fi
+  M_today=$(cat "$ct_cf" 2>/dev/null)
 fi
 
 # Widget: usage streak — consecutive days with Claude Code activity (cached 1h)
@@ -910,33 +879,12 @@ if [ "$COMPACT" != "1" ] && [ -d "$HOME/.claude/projects" ]; then
     done
     echo "$streak" > "$st_cf"
   fi
-  streak=$(cat "$st_cf" 2>/dev/null)
-  [ "$streak" -ge 2 ] 2>/dev/null && add_l4 58 15 " $NF_TROPHY ${streak}d streak "
+  M_streak=$(cat "$st_cf" 2>/dev/null)
 fi
-
-for si in "${!SYS_BG[@]}"; do add_l4 "${SYS_BG[si]}" "${SYS_FG[si]}" "${SYS_TEXT[si]}"; done
-
-add_l4 237 75 " Claudefy v$CLAUDEFY_VER "
-add_l4 237 208 " Author: HoangAnhDev "
 
 # ===========================================================================
 # Output
 # ===========================================================================
-line1=$(render_line L1_BG L1_FG L1_TEXT)
-line2=$(render_line L2_BG L2_FG L2_TEXT)
-line4=$(render_line L4_BG L4_FG L4_TEXT)
-if [ "$COMPACT" = "1" ]; then
-  if [ "${#SYS_BG[@]}" -gt 0 ]; then
-    line_sys=$(render_line SYS_BG SYS_FG SYS_TEXT)
-    out_final=$(printf '%s\n%s\n%s' "$line1" "$line2" "$line_sys")
-  else
-    out_final=$(printf '%s\n%s' "$line1" "$line2")
-  fi
-elif [ "${#L3_BG[@]}" -gt 0 ]; then
-  line3=$(render_line L3_BG L3_FG L3_TEXT)
-  out_final=$(printf '%s\n%s\n%s\n%s' "$line1" "$line2" "$line3" "$line4")
-else
-  out_final=$(printf '%s\n%s\n%s' "$line1" "$line2" "$line4")
-fi
-printf '%s' "$out_final"
-{ printf '%s\n' "$rc_key"; printf '%s' "$out_final"; } > "$rc_file" 2>/dev/null
+render_style "$STYLE"
+printf '%s' "$OUT"
+{ printf '%s\n' "$rc_key"; printf '%s' "$OUT"; } > "$rc_file" 2>/dev/null

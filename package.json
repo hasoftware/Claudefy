@@ -1,6 +1,6 @@
 {
   "name": "@hasoftware/claudefy",
-  "version": "1.5.2",
+  "version": "1.6.0",
   "description": "Make Claude Code yours — cross-platform statusline, smart notifications, themes & more.",
   "bin": {
     "claudefy": "bin/cli.js"
@@ -8,7 +8,10 @@
   "main": "bin/cli.js",
   "scripts": {
     "test": "node test/cli.test.js",
-    "lint": "node --check bin/cli.js"
+    "lint": "node --check bin/cli.js",
+    "test:statusline": "node test/statusline/classic-diff.mjs && node test/statusline/styles-check.mjs",
+    "test:statusline:linux": "node test/statusline/classic-diff.mjs --platform linux && node test/statusline/styles-check.mjs --platform linux",
+    "test:statusline:macos": "node test/statusline/classic-diff.mjs --platform macos && node test/statusline/styles-check.mjs --platform macos"
   },
   "files": [
     "bin/",
