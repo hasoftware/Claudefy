@@ -142,9 +142,13 @@ const FIXTURES = {
 
 // The CPU/RAM sample is cached for 8s, so a back-to-back pair almost always
 // reads the same one; a rare straddle shows up as a CPU-only diff — just rerun.
+// Commit age in the first few minutes is the same kind of race: CI checks out
+// the PR merge commit seconds before this runs, and the two scripts then see
+// 13s vs 17s (or 89s vs 2m, git's 90s threshold). Hours and up stay compared.
 const mask = s => s
   .replace(/\d\d:\d\d ICT/g, 'HH:MM ICT')
   .replace(/(CPU|RAM):\d+%/g, '$1:N%')
+  .replace(/\u{F1DA} (?:\d+s|[1-3]m)/gu, '\u{F1DA} N')
   .replace(/Claudefy v\d+\.\d+\.\d+/g, 'Claudefy vX');   // a version bump is not a regression
 
 let failed = 0;
