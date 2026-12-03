@@ -16,7 +16,18 @@ const help = execSync(`node "${CLI}" --help`, { encoding: "utf8" });
 assert(help.includes("@hasoftware/claudefy"), "--help should mention package name");
 assert(help.includes("--force"), "--help should list --force option");
 assert(help.includes("--skip-font"), "--help should list --skip-font option");
+assert(help.includes("--style"), "--help should list --style option");
 console.log("  ✓ --help outputs expected content");
+
+// Test 2b: an unknown --style is refused before any installer runs
+const { spawnSync } = require("child_process");
+for (const form of [["--style", "neon"], ["--style=neon"]]) {
+  const r = spawnSync(process.execPath, [CLI, ...form], { encoding: "utf8" });
+  assert.strictEqual(r.status, 1, `${form.join(" ")} should exit 1`);
+  assert(r.stderr.includes('Unknown style "neon"'), `${form.join(" ")} should name the bad style`);
+  assert(!r.stdout.includes("Running"), `${form.join(" ")} must not start an installer`);
+}
+console.log("  ✓ unknown --style is rejected up front");
 
 // Test 3: Installer scripts exist for all platforms
 const root = path.resolve(__dirname, "..");

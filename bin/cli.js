@@ -33,13 +33,31 @@ function help() {
   console.log("    --skip-font      Skip Nerd Font installation");
   console.log("    --skip-mcp       Skip MCP sequential-thinking setup");
   console.log("    --skip-devradar  Skip DevRadar integration");
+  console.log(`    --style <name>   Status line style: ${STYLES.join(", ")}`);
+  console.log("                     (default: keep yours; first install asks, with previews)");
   console.log("    --help           Show this help message");
   console.log();
 }
 
+const STYLES = ["classic", "quiet", "gauges", "editor", "capsules"];
+
+// Accepts "--style editor" and "--style=editor". Returns { style, rest } where
+// rest is every other "--" flag, untouched.
+function takeStyle(args) {
+  let style = null;
+  const rest = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--style") { style = args[i + 1] || ""; i++; continue; }
+    if (a.startsWith("--style=")) { style = a.slice("--style=".length); continue; }
+    if (a.startsWith("--")) rest.push(a);
+  }
+  return { style, rest };
+}
+
 async function main() {
   const args = process.argv.slice(2);
-  const forwardArgs = args.filter((a) => a.startsWith("--"));
+  const { style, rest: forwardArgs } = takeStyle(args);
 
   banner();
 
@@ -47,6 +65,12 @@ async function main() {
     help();
     return;
   }
+
+  if (style !== null && !STYLES.includes(style)) {
+    console.error(`  Unknown style "${style}". Choose one of: ${STYLES.join(", ")}`);
+    process.exit(1);
+  }
+  const shStyle = style ? ["--style", style] : [];
 
   if (platform === "win32") {
     const script = path.join(ROOT, "windows", "Install-Claudefy.ps1");
@@ -65,6 +89,7 @@ async function main() {
     if (forwardArgs.includes("--skip-font")) psArgs.push("-SkipFont");
     if (forwardArgs.includes("--skip-mcp")) psArgs.push("-SkipMcp");
     if (forwardArgs.includes("--skip-devradar")) psArgs.push("-SkipDevRadar");
+    if (style) psArgs.push("-Style", style);
 
     console.log("  Platform: Windows");
     console.log("  Running Install-Claudefy.ps1 ...\n");
@@ -77,7 +102,7 @@ async function main() {
     }
     fs.chmodSync(script, 0o755);
 
-    const shArgs = [script, ...forwardArgs];
+    const shArgs = [script, ...forwardArgs, ...shStyle];
     console.log("  Platform: macOS");
     console.log("  Running install-claudefy.sh ...\n");
     await run("bash", shArgs);
@@ -89,7 +114,7 @@ async function main() {
     }
     fs.chmodSync(script, 0o755);
 
-    const shArgs = [script, ...forwardArgs];
+    const shArgs = [script, ...forwardArgs, ...shStyle];
     console.log("  Platform: Linux");
     console.log("  Running install-claudefy.sh ...\n");
     await run("bash", shArgs);

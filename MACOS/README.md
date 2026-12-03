@@ -6,9 +6,10 @@ Phiên bản bash của Claudefy. Chạy trên macOS từ Big Sur trở lên (đ
 
 | File | Mô tả |
 |---|---|
-| claudefy.sh | Menu chính với ba mục Install, Reset, About |
+| claudefy.sh | Menu chính: Install, Reset, Statusline style, About, Stats |
 | install-claudefy.sh | Trình cài đặt all-in-one, có thể chạy độc lập không qua menu |
-| lib/statusline-command.sh | Script render thanh statusLine (2 hoặc 3 dòng), copy vào ~/.claude. Dòng 3 (tổng dòng code + framework + tỉ lệ code) chỉ hiện nếu có DevRadar (`npm install -g @hasoftware/devradar`) |
+| lib/statusline-command.sh | Script thu thập dữ liệu cho statusline, copy vào ~/.claude. Tổng dòng code, framework và tỉ lệ code chỉ hiện nếu có DevRadar (`npm install -g @hasoftware/devradar`) |
+| lib/statusline-render.sh | Phần vẽ statusline cho cả năm kiểu, dùng chung y hệt giữa Linux và macOS |
 | lib/notify-stop.sh | Hook Stop, phát chuông và toast notification qua osascript |
 | lib/set-title.sh | Hook SessionStart, đặt tên tab terminal theo project |
 
@@ -41,6 +42,27 @@ Hoặc bỏ qua menu, chạy thẳng installer:
 ./install-claudefy.sh --skip-font
 ./install-claudefy.sh --skip-mcp
 ./install-claudefy.sh --force
+./install-claudefy.sh --style editor
+```
+
+## Kiểu statusline
+
+Có năm kiểu để chọn, cùng hiển thị một bộ thông tin nhưng trình bày khác nhau:
+
+| Kiểu | Mô tả |
+|---|---|
+| `classic` | Powerline nhiều màu như bản 1.5, đủ mọi widget trên 3–4 dòng |
+| `quiet` | Không có nền màu, màu chỉ xuất hiện khi có việc cần để ý; tự đổi theo theme của terminal |
+| `gauges` | Context, quota 5h/7d và prompt cache vẽ thành thanh đo mảnh |
+| `editor` | Thanh kiểu vim/lualine, khối đầu dòng đổi màu theo tình trạng git và context |
+| `capsules` | Badge bo tròn hai tông, nhóm theo màu |
+
+Lần cài đầu tiên, installer hiện mẫu của từng kiểu và hỏi bạn chọn. Cài lại thì giữ nguyên kiểu đang dùng; nâng cấp từ 1.5 thì giữ Classic. Muốn đổi sau này, chạy `./claudefy.sh` và chọn mục 3 (Statusline style).
+
+Lựa chọn được lưu trong `~/.claude/claudefy.json`. Muốn xem trước tất cả các kiểu mà không đổi gì, chạy:
+
+```bash
+bash ~/.claude/statusline-command.sh --preview all
 ```
 
 ## Font

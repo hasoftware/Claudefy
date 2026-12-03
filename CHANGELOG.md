@@ -5,6 +5,84 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-01
+
+A release about choice. The status line had one look — four dense powerline
+rows where every segment had its own background, so a real warning didn't
+stand out from the rest. 1.6 keeps that look, byte for byte, as **Classic**
+and adds four more. Rewriting the renderer also turned up three bugs that had
+been quietly hiding widgets or garbling paths.
+
+### Added
+- **Five status line styles.** `classic` (the 1.5 look, unchanged), plus:
+  - `quiet` — no backgrounds; colour only appears when something needs you.
+    Uses the 16 ANSI colours, so it follows your terminal theme.
+  - `gauges` — context, 5h/7d quota and prompt cache drawn as thin meters. The
+    5h meter carries a tick at how much of the window has passed; a fill past
+    the tick means quota is going faster than time.
+  - `editor` — vim/lualine-style bars, with one block per line that turns
+    blue, yellow or red with the health of git and of the context window.
+  - `capsules` — rounded two-tone badges, grouped by colour.
+- **Pick at install, change any time.** A first install shows every style on a
+  sample session — drawn by the status line itself — and asks. Afterwards:
+  Claudefy menu → *Statusline style*, `npx @hasoftware/claudefy --style <name>`,
+  or `CLAUDEFY_STYLE`. The choice lives in `~/.claude/claudefy.json`.
+  Upgrading keeps Classic, and re-running the installer keeps your style.
+- The new styles fit the width Claude Code gives them (`COLUMNS - 4`, past
+  which it cuts lines off with "…"): the least important items go first,
+  anything in a warning state stays, then long items switch to short forms.
+- **Prompt cache** in the new styles: how long until the cache goes cold and,
+  once it has, what the next request re-caches. Read from `prompt_cache`
+  (Claude Code 2.1.251+), which also makes Claude Code redraw the status line
+  the moment the cache expires — no timer needed.
+- Also new in those styles: reasoning effort next to the model, the git
+  worktree you're in, and the spend limit when you're behind a Claude apps
+  gateway that sets one.
+
+### Fixed
+- **Windows: folder names with non-ASCII characters broke everything.** pwsh
+  decodes stdin with the console's OEM code page (IBM437) unless told
+  otherwise, so `D:\Dự án` arrived as `D:\Dß╗▒ ├ín` — and every git and
+  DevRadar call then ran against a directory that doesn't exist.
+- **The permission badge (YOLO / Plan / AutoEdit) had silently disappeared.**
+  Claude Code no longer sends `permission_mode` to the status line (absent as
+  of 2.1.333). It's now read from the transcript, which records the mode on
+  every prompt you send — so after Shift+Tab it updates with your next prompt.
+- Removed the "Opus 7d" widget: it read `rate_limits.seven_day_opus`, which
+  Claude Code has never sent, so it could not render. The →Sonnet hint uses
+  the weekly window on an Opus model, as it effectively already did.
+
+### Changed
+- The Windows status line ships as its own file,
+  `windows/lib/statusline-command.ps1`, instead of a here-string inside the
+  installer — like `lib/` on Linux and macOS. On those two, rendering moved
+  into `lib/statusline-render.sh`, which both platforms share verbatim.
+- On Linux/macOS the render cache is keyed on style and width too, so
+  switching either shows at once rather than after the 10s cache.
+
+### Performance
+- The branch-age widget probed which of `main`/`master` exists with one or
+  two `git show-ref` spawns on every render of a feature branch. That answer
+  is now cached with the rest of the widget (5 min). All platforms.
+- Windows: DevRadar's cache key reused HEAD from the `git status` already run,
+  instead of spawning `git rev-parse HEAD` on every render (Linux/macOS
+  already did this).
+- Windows: the new rendering layer avoids pipeline cmdlets and `.key` access on
+  hashtables — in a fresh pwsh, each distinct `$h.key` call site costs ~0.6ms of
+  binding on first use and `Where-Object`/`Sort-Object` tens of ms. Net: Classic
+  renders as fast as 1.5.2 on a feature branch and ~35ms slower on `main`; the
+  new styles cost 30–55ms more than Classic.
+
+### Tests
+- `test/statusline/`: `classic-diff` runs the 1.5.2 status line and this one
+  side by side on the same inputs (including a fixture repo built to trip every
+  git widget) and fails on any byte of difference; `styles-check` renders every
+  style × 3 sessions × 8 widths and checks fit, line count and leaks;
+  `installer-bash` drives the Linux/macOS installers through fresh install,
+  re-run, upgrade and `--style`. CI runs them on Ubuntu, macOS and Windows —
+  macOS being the one place the macOS script meets real BSD userland and
+  `/bin/bash` 3.2.
+
 ## [1.5.2] - 2026-08-02
 
 A release about cost. Adding the load widget in 1.5.0 prompted the obvious
@@ -248,6 +326,7 @@ across quarters while the transcript grew) and against transcripts up to 29MB.
 - Windows Terminal font configuration
 - 10 preset color themes (Windows)
 
+[1.6.0]: https://github.com/hasoftware/Claudefy/compare/v1.5.2...v1.6.0
 [1.3.1]: https://github.com/hasoftware/Claudefy/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/hasoftware/Claudefy/compare/v1.2.2...v1.3.0
 [1.2.2]: https://github.com/hasoftware/Claudefy/compare/v1.2.1...v1.2.2

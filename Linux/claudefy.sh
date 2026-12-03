@@ -10,7 +10,7 @@
 set -e
 export LANG=en_US.UTF-8
 
-VERSION="1.2.0"
+VERSION="1.6.0"
 AUTHOR="Hoang Anh Dev"
 ADMIN="HASOFTWARE"
 TELEGRAM="https://t.me/hasoftware"
@@ -83,7 +83,7 @@ do_reset() {
   This will:
     - Remove kit's statusLine, SessionStart and Stop hooks from settings.json
     - Remove kit-added permission allowlist entries
-    - Delete statusline-command.sh, notify-stop.sh, set-title.sh
+    - Delete statusline-command.sh, statusline-render.sh, notify-stop.sh, set-title.sh, claudefy.json
 
   It WILL NOT:
     - Uninstall JetBrainsMono Nerd Font
@@ -142,7 +142,7 @@ JSON
     printf '  %s[OK]%s settings.json cleaned\n' "$C_GREEN" "$C_RESET"
   fi
 
-  for f in statusline-command.sh notify-stop.sh set-title.sh; do
+  for f in statusline-command.sh statusline-render.sh notify-stop.sh set-title.sh claudefy.json; do
     if [ -f "$CLAUDE_DIR/$f" ]; then
       rm -f "$CLAUDE_DIR/$f"
       printf '  %s[-]%s Deleted %s\n' "$C_GREEN" "$C_RESET" "$f"
@@ -155,10 +155,32 @@ JSON
 }
 
 # ---------------------------------------------------------------------------
-# 3. About
+# 3. Statusline style
+# ---------------------------------------------------------------------------
+do_style() {
+  section "3. Statusline style"
+  local sl="$CLAUDE_DIR/statusline-command.sh"
+  if [ ! -f "$sl" ]; then
+    printf '  %s[X] No status line installed yet. Run [1] Install Claudefy first.%s\n' "$C_RED" "$C_RESET"
+    pause_continue
+    return
+  fi
+  # A 1.5.x status line has no --pick; it would sit waiting for JSON on stdin.
+  if ! grep -q -- '--pick' "$sl"; then
+    printf '  %s[!] Your installed status line predates styles.%s\n' "$C_YELLOW" "$C_RESET"
+    printf '  %s    Run [1] Install Claudefy to update it, then come back here.%s\n' "$C_YELLOW" "$C_RESET"
+    pause_continue
+    return
+  fi
+  bash "$sl" --pick
+  pause_continue
+}
+
+# ---------------------------------------------------------------------------
+# 4. About
 # ---------------------------------------------------------------------------
 do_about() {
-  section "3. About"
+  section "4. About"
   echo
   printf '  %sClaudefy%s v%s\n' "$C_YELLOW" "$C_RESET" "$VERSION"
   echo "  Make Claude Code yours - customization kit for Linux"
@@ -169,7 +191,7 @@ do_about() {
   printf '  Repository  : %s%s%s\n' "$C_CYAN" "$REPO" "$C_RESET"
   echo
   echo "  Components installed by this kit:"
-  for n in statusline-command.sh notify-stop.sh set-title.sh settings.json; do
+  for n in statusline-command.sh statusline-render.sh claudefy.json notify-stop.sh set-title.sh settings.json; do
     if [ -f "$CLAUDE_DIR/$n" ]; then
       printf '    %s[OK]%s %s\n' "$C_GREEN" "$C_RESET" "$n"
     else
@@ -184,7 +206,7 @@ do_about() {
 # 4. Stats Dashboard
 # ---------------------------------------------------------------------------
 do_stats() {
-  section "4. Stats Dashboard"
+  section "5. Stats Dashboard"
   STATS_FILE="$HOME/.claude/claudefy-stats.jsonl"
   if [ ! -f "$STATS_FILE" ]; then
     echo
@@ -355,8 +377,9 @@ main_menu() {
     printf '  %s%s%s\n' "$C_CYAN" "$(printf -- '-%.0s' {1..30})" "$C_RESET"
     printf '    %s[1]%s Install Claudefy\n' "$C_CYAN" "$C_RESET"
     printf '    %s[2]%s Reset to Default\n' "$C_CYAN" "$C_RESET"
-    printf '    %s[3]%s About\n' "$C_CYAN" "$C_RESET"
-    printf '    %s[4]%s Stats Dashboard\n' "$C_CYAN" "$C_RESET"
+    printf '    %s[3]%s Statusline style\n' "$C_CYAN" "$C_RESET"
+    printf '    %s[4]%s About\n' "$C_CYAN" "$C_RESET"
+    printf '    %s[5]%s Stats Dashboard\n' "$C_CYAN" "$C_RESET"
     echo
     printf '    %s[Q]%s Quit\n' "$C_GRAY" "$C_RESET"
     echo
@@ -365,8 +388,9 @@ main_menu() {
     case "$choice" in
       1) do_install ;;
       2) do_reset ;;
-      3) do_about ;;
-      4) do_stats ;;
+      3) do_style ;;
+      4) do_about ;;
+      5) do_stats ;;
       Q|q) printf '\n  Goodbye!\n\n'; exit 0 ;;
       *) printf '  %sInvalid choice.%s\n' "$C_RED" "$C_RESET"; sleep 1 ;;
     esac
